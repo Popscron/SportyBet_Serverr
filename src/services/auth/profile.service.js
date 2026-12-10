@@ -92,9 +92,6 @@ async function listUserDevices(userId) {
     const user = await User.findById(userId).lean();
     if (!user) return { status: 404, json: { error: "User not found" } };
 
-    const subInfo = getSubscriptionInfo(user);
-    const maxDevices = subInfo.maxDevices;
-
     const devices = await Device.find({ userId })
       .sort({ lastLoginAt: -1 })
       .select("-userId -__v")
@@ -112,9 +109,9 @@ async function listUserDevices(userId) {
         activeDevices,
         inactiveDevices,
         subscriptionType: user.subscription || "Games",
-        maxDevices,
+        maxDevices: null,
         currentDeviceCount: activeDevices.length,
-        canAddDevice: activeDevices.length < maxDevices,
+        canAddDevice: true,
       },
     };
   } catch (error) {

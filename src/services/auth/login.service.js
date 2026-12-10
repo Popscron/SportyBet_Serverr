@@ -3,7 +3,6 @@ const jwt = require("jsonwebtoken");
 const User = require("../../../models/user");
 const UserDeactivation = require("../../../models/UserDeactivation");
 const Device = require("../../../models/Device");
-const DeviceRequest = require("../../../models/DeviceRequest");
 const { getSubscriptionInfo, getEntitlements } = require("./subscription.helper");
 const { normalizeSubscriptionTier } = require("../../constants/subscriptionTiers");
 const { jwtSecret } = require("../../config/auth.config");
@@ -12,11 +11,6 @@ const { jwtSecret } = require("../../config/auth.config");
  * Device tracking + JWT issuance shared by normal login and MiniGen verify-login.
  */
 async function finalizeLogin(user, deviceInfo, req, res) {
-  let activeDevicesCountBeforeNewDevice = 0;
-  // Declared outside the try block so the JWT-issuance/token-persistence
-  // code below (which runs whether or not deviceInfo was provided) can see
-  // it too — see the "MiniGen isn't the customer-facing betting app" note
-  // where this actually gets set.
   let isMinigenDevice = false;
 
   if (deviceInfo && typeof deviceInfo === "object" && deviceInfo !== null) {
@@ -44,12 +38,7 @@ async function finalizeLogin(user, deviceInfo, req, res) {
         platform: deviceData.platform,
       });
 
-      // MiniGen isn't the customer-facing betting app — a MiniGen session
-      // must never occupy (or be blocked by) one of the account's real
-      // device-limit slots, or logging into MiniGen could lock the user
-      // out of their own SportyBet app on another device.
       isMinigenDevice = deviceData.deviceType === "minigen";
-      const realDeviceFilter = { deviceType: { $ne: "minigen" } };
 
       let existingDevice = await Device.findOne({
         userId: user._id,
@@ -62,105 +51,6 @@ async function finalizeLogin(user, deviceInfo, req, res) {
       );
 
       if (existingDevice) {
-        const subInfo = getSubscriptionInfo(user);
-        const isPremium = subInfo.isPremium;
-        const maxDevices = subInfo.maxDevices;
-
-        const activeDevicesBeforeUpdate = await Device.countDocuments({
-          userId: user._id,
-          isActive: true,
-          _id: { $ne: existingDevice._id },
-          ...realDeviceFilter,
-        });
-        activeDevicesCountBeforeNewDevice = activeDevicesBeforeUpdate;
-
-        if (!isMinigenDevice && !existingDevice.isActive && activeDevicesBeforeUpdate >= maxDevices) {
-          console.log(
-            `[Login] Cannot reactivate inactive device - limit reached. Active: ${activeDevicesBeforeUpdate}, Max: ${maxDevices}`
-          );
-
-          const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
-          const approvedRequest = await DeviceRequest.findOne({
-            userId: user._id,
-            "deviceInfo.deviceId": deviceData.deviceId,
-            status: "approved",
-            reviewedAt: { $gte: fiveMinutesAgo },
-          });
-
-          if (!approvedRequest) {
-            const message = isPremium
-              ? "This account is already active on two devices"
-              : "This account is already active on another device";
-            console.log(
-              `[Login] Blocking reactivation - device was logged out, creating new request`
-            );
-
-            const existingPendingRequest = await DeviceRequest.findOne({
-              userId: user._id,
-              "deviceInfo.deviceId": deviceData.deviceId,
-              status: "pending",
-            });
-
-            if (existingPendingRequest) {
-              return res.status(403).json({
-                success: false,
-                code: "RESET_REQUEST_NEEDED",
-                message: `${message}. A request is already pending for this device. Please wait for admin approval.`,
-                subscriptionType: user.subscription || "Games",
-                maxDevices: maxDevices,
-                currentDevices: activeDevicesBeforeUpdate,
-                deviceInfo: deviceData,
-                requestId: existingPendingRequest._id,
-                requestCreated: true,
-              });
-            }
-
-            try {
-              const activeDevicesForRequest = await Device.find({
-                userId: user._id,
-                isActive: true,
-              });
-              const deviceRequest = await DeviceRequest.create({
-                userId: user._id,
-                deviceInfo: deviceData,
-                status: "pending",
-                currentActiveDevices: activeDevicesForRequest.map((d) => d._id),
-                subscriptionType: user.subscription || "Games",
-              });
-
-              return res.status(403).json({
-                success: false,
-                code: "RESET_REQUEST_NEEDED",
-                message: `${message}. This device was previously logged out. A new request has been sent to admin for approval.`,
-                subscriptionType: user.subscription || "Games",
-                maxDevices: maxDevices,
-                currentDevices: activeDevicesBeforeUpdate,
-                deviceInfo: deviceData,
-                requestId: deviceRequest._id,
-                requestCreated: true,
-              });
-            } catch (requestError) {
-              console.error(
-                `[Login] Error creating device request:`,
-                requestError
-              );
-              return res.status(403).json({
-                success: false,
-                code: "RESET_REQUEST_NEEDED",
-                message: `${message}. Failed to create device request. Please try again.`,
-                subscriptionType: user.subscription || "Games",
-                maxDevices: maxDevices,
-                currentDevices: activeDevicesBeforeUpdate,
-                deviceInfo: deviceData,
-                requestCreated: false,
-              });
-            }
-          }
-          console.log(
-            `[Login] Recent approved request found - allowing device reactivation`
-          );
-        }
-
         const updateData = {
           lastLoginAt: new Date(),
           loginCount: existingDevice.loginCount + 1,
@@ -189,151 +79,14 @@ async function finalizeLogin(user, deviceInfo, req, res) {
           `[Login] Device updated successfully. New modelName: ${updatedDevice?.modelName}`
         );
       } else {
-        const subInfo = getSubscriptionInfo(user);
-        const isPremium = subInfo.isPremium;
-        const maxDevices = subInfo.maxDevices;
-
-        const activeDevices = await Device.find({
-          userId: user._id,
-          isActive: true,
-          ...realDeviceFilter,
-        });
-
-        console.log(
-          `[Login] Device limit check - Active devices: ${activeDevices.length}, Max: ${maxDevices}, isPremium: ${isPremium}`
-        );
-
-        if (!isMinigenDevice && activeDevices.length >= maxDevices) {
-          console.log(
-            `[Login] Device limit reached! Blocking new device creation. Active: ${activeDevices.length}, Max: ${maxDevices}`
-          );
-
-          const existingRequest = await DeviceRequest.findOne({
-            userId: user._id,
-            "deviceInfo.deviceId": deviceData.deviceId,
-            status: "pending",
-          });
-
-          if (existingRequest) {
-            console.log(
-              `[Login] Pending request found for device ${deviceData.deviceId}`
-            );
-            return res.status(403).json({
-              success: false,
-              message:
-                "A device change request is already pending for this device. Please wait for admin approval.",
-              hasPendingRequest: true,
-              requestId: existingRequest._id,
-              requiresApproval: true,
-            });
-          }
-
-          const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
-          const recentApprovedRequest = await DeviceRequest.findOne({
-            userId: user._id,
-            "deviceInfo.deviceId": deviceData.deviceId,
-            status: "approved",
-            reviewedAt: { $gte: fiveMinutesAgo },
-          });
-
-          const existingDeviceForApproval = await Device.findOne({
-            userId: user._id,
-            deviceId: deviceData.deviceId,
-          });
-
-          if (
-            recentApprovedRequest &&
-            (!existingDeviceForApproval || existingDeviceForApproval.isActive)
-          ) {
-            console.log(
-              `[Login] Recent approved request found for device ${deviceData.deviceId}`
-            );
-            if (!existingDeviceForApproval) {
-              await Device.create({
-                ...deviceData,
-                isActive: true,
-                loginCount: 1,
-              });
-              console.log(
-                `[Login] Approved device created - Active devices: ${activeDevices.length + 1}, Max: ${maxDevices}`
-              );
-            } else {
-              existingDeviceForApproval.lastLoginAt = new Date();
-              existingDeviceForApproval.loginCount =
-                (existingDeviceForApproval.loginCount || 0) + 1;
-              await existingDeviceForApproval.save();
-              console.log(
-                `[Login] Approved device updated - Active devices: ${activeDevices.length}, Max: ${maxDevices}`
-              );
-            }
-          } else {
-            const message = isPremium
-              ? "This account is already active on two devices"
-              : "This account is already active on another device";
-
-            console.log(
-              `[Login] Device limit reached - Auto-creating device request for device ${deviceData.deviceId}`
-            );
-
-            try {
-              const deviceRequest = await DeviceRequest.create({
-                userId: user._id,
-                deviceInfo: deviceData,
-                status: "pending",
-                currentActiveDevices: activeDevices.map((d) => d._id),
-                subscriptionType: user.subscription || "Games",
-              });
-
-              console.log(
-                `[Login] Device request created successfully: ${deviceRequest._id}`
-              );
-
-              return res.status(403).json({
-                success: false,
-                code: "RESET_REQUEST_NEEDED",
-                message: `${message}. A request has been automatically sent to admin for approval. Please wait for admin approval.`,
-                subscriptionType: user.subscription || "Games",
-                maxDevices: maxDevices,
-                currentDevices: activeDevices.length,
-                deviceInfo: deviceData,
-                requestId: deviceRequest._id,
-                requestCreated: true,
-              });
-            } catch (requestError) {
-              console.error(
-                `[Login] Error creating device request:`,
-                requestError
-              );
-              return res.status(403).json({
-                success: false,
-                code: "RESET_REQUEST_NEEDED",
-                message: `${message}. Failed to create device request. Please try again.`,
-                subscriptionType: user.subscription || "Games",
-                maxDevices: maxDevices,
-                currentDevices: activeDevices.length,
-                deviceInfo: deviceData,
-                requestCreated: false,
-                error: requestError.message,
-              });
-            }
-          }
-        } else {
-          activeDevicesCountBeforeNewDevice = activeDevices.length;
-          await Device.create(deviceData);
-          console.log(
-            `[Login] New device created - Active devices: ${activeDevices.length + 1}, Max: ${maxDevices}`
-          );
-        }
+        await Device.create({ ...deviceData, isActive: true, loginCount: 1 });
+        console.log(`[Login] New device created: ${deviceData.deviceId}`);
       }
     } catch (deviceError) {
       console.error("Device tracking error:", deviceError);
     }
   }
 
-  // MiniGen's JWT is marked so authMiddleware can recognize and exempt it
-  // from the single-device "token must match user.token" check below — a
-  // MiniGen session must never invalidate the real app's session, or get
-  // invalidated by it (see the isMinigenDevice notes above).
   const token = jwt.sign(
     { id: user._id, email: user.email, ...(isMinigenDevice ? { minigen: true } : {}) },
     jwtSecret,
@@ -341,23 +94,7 @@ async function finalizeLogin(user, deviceInfo, req, res) {
   );
 
   const subscription = normalizeSubscriptionTier(user.subscription, user);
-  const subInfo = getSubscriptionInfo({ ...user, subscription });
   const entitlements = getEntitlements({ ...user, subscription });
-  const maxDevices = subInfo.maxDevices ?? 1;
-  const activeDevicesBeforeLogin = activeDevicesCountBeforeNewDevice;
-
-  if (isMinigenDevice) {
-    console.log(`[Login] Token NOT updated — MiniGen session (does not affect the app's single-session token)`);
-  } else if (maxDevices <= 1 || activeDevicesBeforeLogin === 0) {
-    await User.findByIdAndUpdate(user._id, { token });
-    console.log(
-      `[Login] Token updated (maxDevices=${maxDevices}, activeBefore=${activeDevicesBeforeLogin})`
-    );
-  } else {
-    console.log(
-      `[Login] Token NOT updated — multi-device session (activeBefore=${activeDevicesBeforeLogin}, max=${maxDevices})`
-    );
-  }
 
   return res.status(200).json({
     success: true,
@@ -383,7 +120,7 @@ async function finalizeLogin(user, deviceInfo, req, res) {
 }
 
 /**
- * POST /api/login — device limits, JWT, token persistence (Games vs Premium).
+ * POST /api/login — device tracking and JWT issuance (Games vs Premium).
  * Initial user lookup uses .lean() for a lighter hot path (plain object + password hash).
  */
 async function login(req, res) {
