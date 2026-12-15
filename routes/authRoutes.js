@@ -21,6 +21,7 @@ router.post("/auth/minigen/verify-login", verifyMinigenLogin);
 router.get("/user/minigen-points", authMiddleware, getMinigenPoints);
 router.post("/minigen/deduct-points", authMiddleware, deductMinigenPoints);
 router.post("/minigen/generate-chats", authMiddleware, require("../src/services/minigenChat.service").generateChats);
+router.post("/minigen/assistant", authMiddleware, require("../src/services/minigenAssistant.service").assistant);
 router.put("/user/minigen-push-token", authMiddleware, registerMinigenPushToken);
 router.use(legacyRouter);
 

@@ -36,7 +36,8 @@ function createApp(opts = {}) {
   applyCors(app);
   app.use(helmet());
   app.use(compression());
-  app.use(express.json());
+  // 5mb: MiniGen Assistant requests can carry one resized reference photo.
+  app.use(express.json({ limit: "5mb" }));
   app.use(cookieParser());
   app.use(express.urlencoded({ extended: true }));
 

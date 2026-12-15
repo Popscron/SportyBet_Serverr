@@ -102,7 +102,8 @@ function cleanResult(mode, data, chats) {
   return ok.length ? { chats: ok } : null;
 }
 
-async function callOpenRouter(prompt) {
+/** prompt: { system, user } or { messages } (OpenAI-style, may include image parts). */
+async function callOpenRouter(prompt, { temperature = 0.9, maxTokens = 1800 } = {}) {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) {
     const err = new Error("AI service is not configured");
@@ -122,13 +123,13 @@ async function callOpenRouter(prompt) {
       },
       body: JSON.stringify({
         model: process.env.OPENROUTER_MODEL || DEFAULT_MODEL,
-        messages: [
+        messages: prompt.messages || [
           { role: "system", content: prompt.system },
           { role: "user", content: prompt.user },
         ],
         response_format: { type: "json_object" },
-        temperature: 0.9,
-        max_tokens: 1800,
+        temperature,
+        max_tokens: maxTokens,
       }),
       signal: controller.signal,
     });
@@ -201,4 +202,16 @@ async function generateChats(req, res) {
   }
 }
 
-module.exports = { CHAT_GENERATION_COST, generateChats };
+module.exports = {
+  CHAT_GENERATION_COST,
+  generateChats,
+  // shared with the MiniGen Assistant
+  chargePoints,
+  refundPoints,
+  buildPrompt,
+  parseJson,
+  cleanResult,
+  callOpenRouter,
+  round1,
+  clip,
+};
