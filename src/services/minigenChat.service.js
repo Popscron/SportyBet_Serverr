@@ -72,8 +72,44 @@ function parseJson(text) {
   try {
     return JSON.parse(raw);
   } catch (_) {
-    const m = raw.match(/\{[\s\S]*\}/);
-    return m ? JSON.parse(m[0]) : null;
+    // Some providers append an explanation or a second JSON object after the
+    // requested response. A greedy `{...}` match joins both objects and makes
+    // JSON.parse fail with "Unexpected non-whitespace character". Read one
+    // balanced JSON value instead, while respecting quoted strings and escapes.
+    for (let start = 0; start < raw.length; start += 1) {
+      if (raw[start] !== "{" && raw[start] !== "[") continue;
+
+      const stack = [raw[start] === "{" ? "}" : "]"];
+      let quoted = false;
+      let escaped = false;
+
+      for (let end = start + 1; end < raw.length; end += 1) {
+        const char = raw[end];
+        if (quoted) {
+          if (escaped) escaped = false;
+          else if (char === "\\") escaped = true;
+          else if (char === '"') quoted = false;
+          continue;
+        }
+        if (char === '"') {
+          quoted = true;
+          continue;
+        }
+        if (char === "{") stack.push("}");
+        else if (char === "[") stack.push("]");
+        else if (char === stack[stack.length - 1]) {
+          stack.pop();
+          if (!stack.length) {
+            try {
+              return JSON.parse(raw.slice(start, end + 1));
+            } catch (_) {
+              break;
+            }
+          }
+        }
+      }
+    }
+    return null;
   }
 }
 

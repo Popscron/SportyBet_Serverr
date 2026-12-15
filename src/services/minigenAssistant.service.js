@@ -33,6 +33,7 @@ You can plan these batches (the app renders the images itself):
 - "payment": mobile money / bank payment success slips. provider one of ${PAYMENT_PROVIDERS.join(", ")} ("MTN app", "momo" = MTN; "telecel"/"vodafone cash" = Vodafone).
 - "tickets": betting tickets. brand one of ${TICKET_BRANDS.join(", ")} (SportyBet = Sportybet, MSport/M.Sport = msports, Football.com = football). Several brands can be mixed in one batch.
 - "chat": a WhatsApp or Telegram screenshot (one image): a chat list or one conversation, written from a context.
+- "notification": a clearly labelled, fictional WhatsApp or Telegram notification-centre concept. Never describe it as real, verified, or authentic activity.
 - "saved_tickets": show the user's own saved SportyBet tickets so they can pick one.
 - "edit": change images in the CURRENT batch, referred to as #1, #2... One entry per image, each with only the fields that change: amount (number), name (recipient name), time ("HH:MM", 24h), regenerate (true = new random values), appearance ("dark"/"light", chat screenshots only).
 Rules:
@@ -48,6 +49,7 @@ Reply with JSON only:
    | {"type":"tickets","groups":[{"brand":string,"count":number}],"stakeMin":number,"stakeMax":number,"timeStart":"HH:MM"|null,"timeEnd":"HH:MM"|null,
       "matches":[{"team1":string,"team2":string,"league":string,"date":"DD/MM","time":"HH:MM","market":string,"pick":string,"odds":string,"outcome":string,"ftScore":string}]}
    | {"type":"chat","platform":"whatsapp"|"telegram","pageType":"chat_list"|"conversation","context":string,"chatName":string|null,"isGroup":boolean}
+   | {"type":"notification","platform":"whatsapp"|"telegram","context":string}
    | {"type":"saved_tickets"}
    | {"type":"edit","edits":[{"item":number,"amount":number|null,"name":string|null,"time":"HH:MM"|null,"regenerate":boolean,"appearance":"dark"|"light"|null}]}}
 "matches" is [] unless copied from a reference image.`;
@@ -128,6 +130,12 @@ function cleanAction(action, batchSize) {
       };
     case "saved_tickets":
       return { type: "saved_tickets" };
+    case "notification":
+      return {
+        type: "notification",
+        platform: action.platform === "telegram" ? "telegram" : "whatsapp",
+        context: clip(action.context, 140),
+      };
     case "edit": {
       if (!batchSize) return null;
       const seen = new Set();
@@ -155,6 +163,7 @@ function costOf(action) {
   if (action.type === "tickets")
     return BATCH_START_COST + PER_IMAGE_COST.tickets * action.groups.reduce((a, g) => a + g.count, 0);
   if (action.type === "chat") return BATCH_START_COST + PER_IMAGE_COST.chat;
+  if (action.type === "notification") return BATCH_START_COST + PER_IMAGE_COST.chat;
   if (action.type === "edit") return EDIT_COST_PER_IMAGE * action.edits.length;
   return 0;
 }
