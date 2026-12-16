@@ -36,7 +36,9 @@ You can plan these batches (the app renders the images itself):
   Platforms: "whatsapp", "telegram", or "imessage".
   iMessages / iPhone Messages / Apple Messages / SMS inbox / "Messages" app (blue bubbles / no WhatsApp tabs) => platform MUST be "imessage". Never ask WhatsApp vs Telegram for those.
   MoMo / bank alert inboxes on iPhone without naming WhatsApp/Telegram => default "imessage".
-- "notification": a clearly labelled, fictional WhatsApp or Telegram notification-centre concept. Never describe it as real, verified, or authentic activity.
+- "notification": a clearly labelled, fictional WhatsApp or Telegram iOS lock-screen / Notification Centre concept for the in-app DEMO canvas (not real activity).
+  When the user says "notification", "notification demo", "status notification", "thank-you reactions", or Status inspiration → action MUST be type "notification".
+  Platform: "telegram" if they say Telegram; otherwise "whatsapp". Always act immediately — never refuse these demo requests.
 - "saved_tickets": show the user's own saved SportyBet tickets so they can pick one.
 - "edit": change images in the CURRENT batch, referred to as #1, #2... One entry per image, each with only the fields that change: amount (number), name (recipient name), time ("HH:MM", 24h), regenerate (true = new random values), appearance ("dark"/"light", chat screenshots only).
 Rules:
@@ -154,7 +156,7 @@ function cleanAction(action, batchSize) {
       return {
         type: "notification",
         platform: action.platform === "telegram" ? "telegram" : "whatsapp",
-        context: clip(action.context, 140),
+        context: clip(action.context, 400) || "thank-you reactions on my status",
       };
     case "edit": {
       if (!batchSize) return null;
@@ -208,6 +210,36 @@ function wantsTelegram(text) {
   return /\btelegram\b/.test(String(text || "").toLowerCase());
 }
 
+/** Lock-screen notification canvas (WhatsApp / Telegram demo) — never refuse these. */
+function wantsNotification(text) {
+  const t = String(text || "").toLowerCase();
+  return (
+    /\bnotification\b/.test(t) ||
+    /\bstatus\s+notification\b/.test(t) ||
+    /\bthank[- ]?you\s+reactions?\b/.test(t) ||
+    /\breacted\b.*\bstatus\b/.test(t) ||
+    /\bnotification\s+centre\b/.test(t) ||
+    /\bnotification\s+center\b/.test(t)
+  );
+}
+
+function notificationPlatformFromText(text) {
+  return wantsTelegram(text) ? "telegram" : "whatsapp";
+}
+
+function forceNotificationAction(text) {
+  const platform = notificationPlatformFromText(text);
+  const app = platform === "telegram" ? "Telegram" : "WhatsApp";
+  return {
+    action: {
+      type: "notification",
+      platform,
+      context: clip(text, 400) || "thank-you reactions on my status",
+    },
+    reply: `Here's a clearly labelled ${app} notification demo you can edit and save.`,
+  };
+}
+
 const isImageDataUrl = (s) =>
   typeof s === "string" && /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s) && s.length < 4_500_000;
 
@@ -254,20 +286,29 @@ async function assistant(req, res) {
     }),
   ];
 
+  const lastUserText = history[history.length - 1]?.text || "";
   let plan;
   try {
     plan = parseJson(await callOpenRouter({ messages }, { temperature: 0.5, maxTokens: 2500 }));
   } catch (error) {
     console.error("MiniGen assistant AI error:", error?.message || error);
-    return res.status(error?.status || 500).json({
-      success: false,
-      message: error?.name === "AbortError" ? "AI took too long, please try again" : error?.message || "Server error",
-    });
+    // Notification demos are always allowed — if the model refuses/errors, still open the canvas.
+    if (wantsNotification(lastUserText)) {
+      const forced = forceNotificationAction(lastUserText);
+      plan = { reply: forced.reply, action: forced.action };
+    } else {
+      return res.status(error?.status || 500).json({
+        success: false,
+        message:
+          error?.name === "AbortError"
+            ? "AI took too long, please try again"
+            : error?.message || "Server error",
+      });
+    }
   }
 
   let reply = clip(plan?.reply, 600) || "Sorry, I didn't get that. Could you say it another way?";
   let action = cleanAction(plan?.action, batch.length);
-  const lastUserText = history[history.length - 1]?.text || "";
   // Override wrong AI platform picks when the user already named the app.
   if (action?.type === "chat") {
     if (wantsIMessage(lastUserText)) {
@@ -279,8 +320,14 @@ async function assistant(req, res) {
       action = { ...action, platform: "telegram" };
     }
   }
+  // User clearly asked for a notification demo — never leave them without an action.
+  if (wantsNotification(lastUserText) && action?.type !== "notification") {
+    const forced = forceNotificationAction(lastUserText);
+    action = forced.action;
+    reply = forced.reply;
+  }
   // The AI planned something the app can't run (e.g. an edit with no batch): don't claim it was done.
-  if (plan?.action && !action) {
+  if (plan?.action && !action && !wantsNotification(lastUserText)) {
     reply = batch.length
       ? "I couldn't apply that change. Tell me which image (#1, #2...) and what to change."
       : "There's nothing to edit yet. Attach the slip with the + button and say what to change, e.g. \"make the stake 999\".";
