@@ -41,6 +41,9 @@ Rules:
 - "Ghanaian names" means realistic, ordinary Ghanaian full names (never famous or historical people); put one per image in "names".
 - If the request is clear, act on it right away with sensible defaults (count 5, amounts 100-500). Only ask a short question when it is truly ambiguous.
 - If a reference image is attached, read it: detect the type and brand, and for tickets copy every match into "matches" exactly as shown.
+- A reference image is NOT the current batch. To change a reference ticket (e.g. "make the stake 999 and give me the design back"), use "tickets" with that brand, count 1 (or the count asked), stakeMin = stakeMax = the new stake, and its matches. For a reference payment slip, use "payment" the same way with amountMin = amountMax.
+- Use "edit" only when the note below lists a current batch.
+- Never say you created or updated something unless "action" does it. If you cannot, say what you need instead.
 - You cannot make anything else (no IDs, bank statements, documents). Say so briefly if asked.
 Reply with JSON only:
 {"reply": "one or two short sentences to the user, describing what you created or asking your question",
@@ -227,6 +230,12 @@ async function assistant(req, res) {
 
   let reply = clip(plan?.reply, 600) || "Sorry, I didn't get that. Could you say it another way?";
   let action = cleanAction(plan?.action, batch.length);
+  // The AI planned something the app can't run (e.g. an edit with no batch): don't claim it was done.
+  if (plan?.action && !action) {
+    reply = batch.length
+      ? "I couldn't apply that change. Tell me which image (#1, #2...) and what to change."
+      : "There's nothing to edit yet. Attach the slip with the + button and say what to change, e.g. \"make the stake 999\".";
+  }
   // Tickets are built from real matches: a saved ticket in the app or ones read from a reference image.
   if (action?.type === "tickets" && !action.matches.length && !body.hasTicketMatches) {
     action = null;
