@@ -44,7 +44,12 @@ You can plan these batches (the app renders the images itself):
 Rules:
 - At most ${MAX_BATCH} images per batch. Amounts/stakes are in GHS unless the provider is OPay, Zenith or UBA (NGN).
 - "Ghanaian names" means realistic, ordinary Ghanaian full names (never famous or historical people); put one per image in "names".
-- If the request is clear, act on it right away with sensible defaults (count 5–8 chats for a list, amounts 100-500). Only ask a short question when the messaging app is truly unspecified (not WhatsApp, Telegram, or iMessages).
+- Smooth multi-turn for tickets and payments — never rush:
+  • Tickets need: count, brand(s), and stake range. Payments need: count, provider, and amount range.
+  • If the user only gives a count (e.g. "5", "like 5", "make 5"), set action to null and ask which brand(s)/provider and the stake/amount range next. Do not invent brands or stakes yet.
+  • If they give count + brand but no stake range, ask only for the stake range (action null). Same if stake is given but brand is missing.
+  • Only emit a tickets/payment action once those pieces are clear (or they explicitly say "any" / "default" / "surprise me").
+- Chats / notifications: if the request is clear, act right away with sensible defaults (count 5–8 chats for a list). Only ask a short question when the messaging app is truly unspecified (not WhatsApp, Telegram, or iMessages).
 - If a reference image is attached, read it: detect the type and brand, and for tickets copy every match into "matches" exactly as shown.
 - A reference image is NOT the current batch. To change a reference ticket (e.g. "make the stake 999 and give me the design back"), use "tickets" with that brand, count 1 (or the count asked), stakeMin = stakeMax = the new stake, and its matches. For a reference payment slip, use "payment" the same way with amountMin = amountMax.
 - Use "edit" only when the note below lists a current batch.
@@ -152,12 +157,20 @@ function cleanAction(action, batchSize) {
     }
     case "saved_tickets":
       return { type: "saved_tickets" };
-    case "notification":
+    case "notification": {
+      const ctx = clip(action.context, 400) || "thank-you reactions on my status";
+      const countRaw = parseInt(action.count, 10);
+      const count =
+        Number.isFinite(countRaw) && countRaw > 0
+          ? Math.min(20, countRaw)
+          : parseNotificationCountFromText(ctx);
       return {
         type: "notification",
         platform: action.platform === "telegram" ? "telegram" : "whatsapp",
-        context: clip(action.context, 400) || "thank-you reactions on my status",
+        context: ctx,
+        count,
       };
+    }
     case "edit": {
       if (!batchSize) return null;
       const seen = new Set();
@@ -223,6 +236,20 @@ function wantsNotification(text) {
   );
 }
 
+/** "clearly 10 labelled …" → 10 (default 4, max 20). */
+function parseNotificationCountFromText(text) {
+  const t = String(text || "");
+  const m =
+    t.match(/\b(\d{1,2})\s*(?:labelled|labeled)\b/i) ||
+    t.match(/\b(?:create|generate|make|show)\s+(?:a\s+)?(?:clearly\s+)?(\d{1,2})\b/i) ||
+    t.match(/\bclearly\s+(\d{1,2})\b/i) ||
+    t.match(/\b(\d{1,2})\s+(?:whatsapp|telegram|notification|notif|status)\b/i) ||
+    t.match(/\bwith\s+(\d{1,2})\b/i) ||
+    (/\bnotification\b|\bstatus\b|\breact/i.test(t) ? t.match(/\b(\d{1,2})\b/) : null);
+  const n = m ? parseInt(m[1], 10) : 4;
+  return Math.max(1, Math.min(20, Number.isFinite(n) ? n : 4));
+}
+
 function notificationPlatformFromText(text) {
   return wantsTelegram(text) ? "telegram" : "whatsapp";
 }
@@ -230,14 +257,60 @@ function notificationPlatformFromText(text) {
 function forceNotificationAction(text) {
   const platform = notificationPlatformFromText(text);
   const app = platform === "telegram" ? "Telegram" : "WhatsApp";
+  const count = parseNotificationCountFromText(text);
   return {
     action: {
       type: "notification",
       platform,
       context: clip(text, 400) || "thank-you reactions on my status",
+      count,
     },
-    reply: `Here's a clearly labelled ${app} notification demo you can edit and save.`,
+    reply: `Here's a clearly labelled ${app} notification demo with ${count} alerts you can edit and save.`,
   };
+}
+
+/** "5" / "like 5" / "make 5 tickets" — count only, still need brand + stake. */
+function isCountOnlyReply(text) {
+  return /^(like\s+|just\s+|make\s+|about\s+|around\s+)?\d{1,2}\s*(tickets?|slips?|images?)?\.?$/i.test(
+    String(text || "").trim()
+  );
+}
+
+function parseCountOnly(text) {
+  const m = String(text || "").match(/\b(\d{1,2})\b/);
+  const n = m ? parseInt(m[1], 10) : 5;
+  return Math.max(1, Math.min(MAX_BATCH, Number.isFinite(n) ? n : 5));
+}
+
+function mentionsTicketBrand(text) {
+  return /sporty|msport|m\.?\s*sport|betpawa|bet365|1xbet|1win|football\.com|\bfootball\b/i.test(
+    String(text || "")
+  );
+}
+
+function mentionsStakeOrAmountRange(text) {
+  const t = String(text || "");
+  return (
+    /\d+\s*[-–to]+\s*\d+/i.test(t) ||
+    /\bbetween\s+\d+/i.test(t) ||
+    /\bfrom\s+\d+\s*(to|[-–])/i.test(t) ||
+    /\bstake\b/i.test(t) ||
+    /\bamount\b/i.test(t) ||
+    /\bghs\s*\d+/i.test(t) ||
+    /\b(any|default|surprise|random)\b/i.test(t)
+  );
+}
+
+/** Recent turn looks like ticket planning (saved bet / "how many" / brands). */
+function wantsTicketFollowUp(history) {
+  const recent = (Array.isArray(history) ? history : []).slice(-8);
+  return recent.some((m) => {
+    const t = String(m?.text || "");
+    if (m.role === "assistant") {
+      return /ticket|brand|stake|how many|which brands/i.test(t);
+    }
+    return /ticket|betting|sporty|msport|betpawa|\bbet\s+\d+/i.test(t);
+  });
 }
 
 const isImageDataUrl = (s) =>
@@ -269,8 +342,11 @@ async function assistant(req, res) {
         .map((b, i) => `#${i + 1} ${clip(b.kind, 12)} ${clip(b.brand, 16)} ${b.amount ?? ""} ${clip(b.name, 30)} ${clip(b.time, 8)}`.trim())
         .join("; ")}.`
     : "There is no current batch yet.";
+  const ticketMatchNote = body.hasTicketMatches
+    ? "The user already picked a saved ticket (or reference) for match data. Collect any missing of: count, brand(s), stake range — ask one short follow-up if needed. Only then emit a tickets action."
+    : "";
   const messages = [
-    { role: "system", content: `${SYSTEM_PROMPT}\n${batchNote}` },
+    { role: "system", content: `${SYSTEM_PROMPT}\n${batchNote}${ticketMatchNote ? `\n${ticketMatchNote}` : ""}` },
     ...history.map((m, i) => {
       const text = clip(m.text, 1200);
       if (image && i === history.length - 1) {
@@ -326,6 +402,14 @@ async function assistant(req, res) {
     action = forced.action;
     reply = forced.reply;
   }
+  // Keep the user's full prompt + count ("10 labelled…") even if the model shortened context.
+  if (action?.type === "notification") {
+    action = {
+      ...action,
+      context: clip(lastUserText, 400) || action.context,
+      count: parseNotificationCountFromText(lastUserText),
+    };
+  }
   // The AI planned something the app can't run (e.g. an edit with no batch): don't claim it was done.
   if (plan?.action && !action && !wantsNotification(lastUserText)) {
     reply = batch.length
@@ -337,6 +421,23 @@ async function assistant(req, res) {
     action = null;
     reply =
       "To make tickets I need matches to put on them. Send me a reference ticket image with the + button, or save a ticket in SportyBet first.";
+  }
+  // Smooth ticket flow: count-only replies must not jump straight to generating.
+  if (
+    (action?.type === "tickets" || wantsTicketFollowUp(history)) &&
+    isCountOnlyReply(lastUserText)
+  ) {
+    const n = parseCountOnly(lastUserText);
+    action = null;
+    reply = `Got it — ${n} tickets. Which brand(s) should I use (SportyBet, MSport, BetPawa…), and what stake range (e.g. 100–400)?`;
+  } else if (
+    action?.type === "tickets" &&
+    mentionsTicketBrand(lastUserText) &&
+    !mentionsStakeOrAmountRange(lastUserText)
+  ) {
+    // Brand this turn, but still no stake range.
+    action = null;
+    reply = "Nice — and what stake range should I use (e.g. 100–400)?";
   }
   const cost = costOf(action);
 
