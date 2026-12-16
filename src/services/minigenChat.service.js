@@ -4,8 +4,33 @@ const User = require("../../models/user");
 const CHAT_GENERATION_COST = 8;
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const DEFAULT_MODEL = "openai/gpt-4o-mini";
-const MAX_CHATS = 8;
+const MAX_CHATS = 12;
 const MAX_MESSAGES = 14;
+
+function platformAppName(platform) {
+  if (platform === "telegram") return "Telegram";
+  if (platform === "imessage") return "iMessage / Apple Messages";
+  return "WhatsApp";
+}
+
+function normalizePlatform(value) {
+  const p = String(value || "")
+    .toLowerCase()
+    .replace(/\s+/g, "");
+  if (p === "telegram") return "telegram";
+  if (
+    p === "imessage" ||
+    p === "imessages" ||
+    p === "iosmessages" ||
+    p === "applemessages" ||
+    p === "iphone" ||
+    p === "messages" ||
+    p === "sms"
+  ) {
+    return "imessage";
+  }
+  return "whatsapp";
+}
 
 const round1 = (n) => Math.round(Number(n) * 10) / 10;
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
@@ -30,12 +55,16 @@ async function refundPoints(userId, amount) {
 }
 
 function buildPrompt({ mode, platform, context, contacts, chats, chatName, isGroup }) {
-  const app = platform === "telegram" ? "Telegram" : "WhatsApp";
+  const app = platformAppName(platform);
+  const isIMessage = platform === "imessage";
   const base =
     `You write realistic ${app} content for a screenshot generator used in Ghana. ` +
     `Use natural, casual Ghanaian English (light pidgin is fine), short phone-style messages, ` +
-    `occasional emojis. Never use real public figures. Reply with JSON only, no prose.`;
-  const ctx = `Context from the user: "${clip(context, 600) || "friendly everyday chats"}".`;
+    `occasional emojis. Never use real public figures. Reply with JSON only, no prose.` +
+    (isIMessage
+      ? ` This is the iPhone Messages inbox (iMessage + SMS): mix personal contacts, phone numbers, and service senders like MobileMoney, MTN, ECG, ECOBANK, NALO. Message previews look like real SMS alerts (GHS amounts, balances, OTPs).`
+      : "");
+  const ctx = `Context from the user: "${clip(context, 600) || (isIMessage ? "everyday SMS and MoMo alerts on an iPhone Messages inbox" : "friendly everyday chats")}".`;
 
   if (mode === "conversation") {
     return {
@@ -52,7 +81,9 @@ function buildPrompt({ mode, platform, context, contacts, chats, chatName, isGro
   const names = fixedNames
     ? fixedNames.map((c) => `"${clip(c.name, 40)}"${c.isGroup ? " (group)" : ""}`).join(", ")
     : (contacts || []).length
-    ? `Use these contact names first: ${(contacts || []).map((c) => `"${clip(c, 40)}"`).join(", ")}. Fill the rest with Ghanaian names or group names.`
+    ? `Use these contact names first: ${(contacts || []).map((c) => `"${clip(c, 40)}"`).join(", ")}. Fill the rest with Ghanaian names${isIMessage ? ", phone numbers, and SMS service names" : " or group names"}.`
+    : isIMessage
+    ? "Use a mix of Ghanaian contact names, local phone numbers (+233…), and SMS services (MobileMoney, MTN, ECG, ECOBANK, CediCards, NALO)."
     : "Use Ghanaian first names and a few group names.";
 
   return {
@@ -62,8 +93,10 @@ function buildPrompt({ mode, platform, context, contacts, chats, chatName, isGro
       (fixedNames
         ? `Write the latest message for each of these chats, in this order: ${names}.`
         : `Create up to ${MAX_CHATS} chats for a chat list screen. ${names}`) +
-      ` Return {"chats":[{"name":string,"isGroup":boolean,"lastMessage":string,"fromMe":boolean,"time":"h:mm am/pm","unread":number}]}` +
-      ` newest first. lastMessage under 80 characters. unread is 0 when fromMe is true.`,
+      ` Return {"chats":[{"name":string,"isGroup":boolean,"lastMessage":string,"fromMe":boolean,"time":string,"unread":number,"muted":boolean}]}` +
+      ` newest first. lastMessage under 100 characters. unread is 0 when fromMe is true.` +
+      ` time can be "h:mm AM/PM", "Yesterday", "Monday", etc.` +
+      (isIMessage ? ` Set muted true on 0-2 noisy threads. Prefer isGroup false for SMS/iMessage rows.` : ""),
   };
 }
 
@@ -129,10 +162,11 @@ function cleanResult(mode, data, chats) {
   const list = (Array.isArray(data?.chats) ? data.chats : []).slice(0, MAX_CHATS).map((c, i) => ({
     name: clip(chats?.[i]?.name || c.name, 40),
     isGroup: chats?.[i] ? !!chats[i].isGroup : !!c.isGroup,
-    lastMessage: clip(c.lastMessage, 120),
+    lastMessage: clip(c.lastMessage, 140),
     fromMe: !!c.fromMe,
-    time: clip(c.time, 12),
+    time: clip(c.time, 16),
     unread: c.fromMe ? 0 : Math.max(0, Math.min(99, parseInt(c.unread, 10) || 0)),
+    muted: !!c.muted,
   }));
   const ok = list.filter((c) => c.name && c.lastMessage);
   return ok.length ? { chats: ok } : null;
@@ -193,7 +227,7 @@ async function generateChats(req, res) {
 
   const body = req.body || {};
   const mode = ["chat_list", "messages", "conversation"].includes(body.mode) ? body.mode : "chat_list";
-  const platform = body.platform === "telegram" ? "telegram" : "whatsapp";
+  const platform = normalizePlatform(body.platform);
   const chats =
     mode === "messages" && Array.isArray(body.chats)
       ? body.chats.slice(0, MAX_CHATS).map((c) => ({ name: clip(c?.name, 40), isGroup: !!c?.isGroup }))
@@ -250,4 +284,5 @@ module.exports = {
   callOpenRouter,
   round1,
   clip,
+  normalizePlatform,
 };

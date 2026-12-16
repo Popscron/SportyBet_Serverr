@@ -254,10 +254,17 @@ async function placeFromCollapsed(body) {
         match.marketType || match.market || match.type || "N/A";
       const sportTypeValue = match.sportType || "Football";
 
+      // Prefer SportyBet event id (`sr:match:…`) so Open Bets can open Match Details
+      const eventId =
+        match.eventId ||
+        (String(match.gameId || match.matchId || match.id || "").match(
+          /^(sr:match:\d+)/
+        ) || [])[1] ||
+        null;
       return {
         userId: savedBet._id,
         userId1: userId,
-        gameId: match.gameId || null,
+        gameId: eventId || match.gameId || match.matchId || null,
         dateTime: formatOneDayAgo(),
         teams: teamsValue,
         ftScore: match.ftScore || "N/A",
@@ -268,6 +275,8 @@ async function placeFromCollapsed(body) {
         status: "Not Started",
         type: sportTypeValue,
         chatNumber: Math.floor(Math.random() * 100) + 1,
+        league: match.league || undefined,
+        country: match.country || undefined,
       };
     });
 

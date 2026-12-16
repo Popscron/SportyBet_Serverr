@@ -32,14 +32,17 @@ const SYSTEM_PROMPT = `You are the MiniGen Assistant inside a mobile app that ma
 You can plan these batches (the app renders the images itself):
 - "payment": mobile money / bank payment success slips. provider one of ${PAYMENT_PROVIDERS.join(", ")} ("MTN app", "momo" = MTN; "telecel"/"vodafone cash" = Vodafone).
 - "tickets": betting tickets. brand one of ${TICKET_BRANDS.join(", ")} (SportyBet = Sportybet, MSport/M.Sport = msports, Football.com = football). Several brands can be mixed in one batch.
-- "chat": a WhatsApp or Telegram screenshot (one image): a chat list or one conversation, written from a context.
+- "chat": a WhatsApp, Telegram, or iMessages screenshot (one image): a chat list / Messages inbox or one conversation, written from a context.
+  Platforms: "whatsapp", "telegram", or "imessage".
+  iMessages / iPhone Messages / Apple Messages / SMS inbox / "Messages" app (blue bubbles / no WhatsApp tabs) => platform MUST be "imessage". Never ask WhatsApp vs Telegram for those.
+  MoMo / bank alert inboxes on iPhone without naming WhatsApp/Telegram => default "imessage".
 - "notification": a clearly labelled, fictional WhatsApp or Telegram notification-centre concept. Never describe it as real, verified, or authentic activity.
 - "saved_tickets": show the user's own saved SportyBet tickets so they can pick one.
 - "edit": change images in the CURRENT batch, referred to as #1, #2... One entry per image, each with only the fields that change: amount (number), name (recipient name), time ("HH:MM", 24h), regenerate (true = new random values), appearance ("dark"/"light", chat screenshots only).
 Rules:
 - At most ${MAX_BATCH} images per batch. Amounts/stakes are in GHS unless the provider is OPay, Zenith or UBA (NGN).
 - "Ghanaian names" means realistic, ordinary Ghanaian full names (never famous or historical people); put one per image in "names".
-- If the request is clear, act on it right away with sensible defaults (count 5, amounts 100-500). Only ask a short question when it is truly ambiguous.
+- If the request is clear, act on it right away with sensible defaults (count 5–8 chats for a list, amounts 100-500). Only ask a short question when the messaging app is truly unspecified (not WhatsApp, Telegram, or iMessages).
 - If a reference image is attached, read it: detect the type and brand, and for tickets copy every match into "matches" exactly as shown.
 - A reference image is NOT the current batch. To change a reference ticket (e.g. "make the stake 999 and give me the design back"), use "tickets" with that brand, count 1 (or the count asked), stakeMin = stakeMax = the new stake, and its matches. For a reference payment slip, use "payment" the same way with amountMin = amountMax.
 - Use "edit" only when the note below lists a current batch.
@@ -51,7 +54,7 @@ Reply with JSON only:
    | {"type":"payment","provider":string,"count":number,"amountMin":number,"amountMax":number,"names":[string],"timeStart":"HH:MM"|null,"timeEnd":"HH:MM"|null}
    | {"type":"tickets","groups":[{"brand":string,"count":number}],"stakeMin":number,"stakeMax":number,"timeStart":"HH:MM"|null,"timeEnd":"HH:MM"|null,
       "matches":[{"team1":string,"team2":string,"league":string,"date":"DD/MM","time":"HH:MM","market":string,"pick":string,"odds":string,"outcome":string,"ftScore":string}]}
-   | {"type":"chat","platform":"whatsapp"|"telegram","pageType":"chat_list"|"conversation","context":string,"chatName":string|null,"isGroup":boolean}
+   | {"type":"chat","platform":"whatsapp"|"telegram"|"imessage","pageType":"chat_list"|"conversation","context":string,"chatName":string|null,"isGroup":boolean}
    | {"type":"notification","platform":"whatsapp"|"telegram","context":string}
    | {"type":"saved_tickets"}
    | {"type":"edit","edits":[{"item":number,"amount":number|null,"name":string|null,"time":"HH:MM"|null,"regenerate":boolean,"appearance":"dark"|"light"|null}]}}
@@ -122,15 +125,29 @@ function cleanAction(action, batchSize) {
         .filter((m) => m.team1 && m.team2);
       return { type: "tickets", groups, stakeMin, stakeMax, timeStart: hhmm(action.timeStart), timeEnd: hhmm(action.timeEnd), matches };
     }
-    case "chat":
+    case "chat": {
+      const p = String(action.platform || "").toLowerCase().replace(/\s+/g, "");
+      const platform =
+        p === "telegram"
+          ? "telegram"
+          : p === "imessage" ||
+              p === "imessages" ||
+              p === "iosmessages" ||
+              p === "applemessages" ||
+              p === "iphone" ||
+              p === "sms" ||
+              p === "messages"
+            ? "imessage"
+            : "whatsapp";
       return {
         type: "chat",
-        platform: action.platform === "telegram" ? "telegram" : "whatsapp",
+        platform,
         pageType: action.pageType === "conversation" ? "conversation" : "chat_list",
         context: clip(action.context, 600),
         chatName: clip(action.chatName, 40) || null,
         isGroup: !!action.isGroup,
       };
+    }
     case "saved_tickets":
       return { type: "saved_tickets" };
     case "notification":
@@ -169,6 +186,26 @@ function costOf(action) {
   if (action.type === "notification") return BATCH_START_COST + PER_IMAGE_COST.chat;
   if (action.type === "edit") return EDIT_COST_PER_IMAGE * action.edits.length;
   return 0;
+}
+
+/** Force iMessage when the user's words clearly mean Apple Messages, not WhatsApp/Telegram. */
+function wantsIMessage(text) {
+  const t = String(text || "").toLowerCase();
+  if (/\bwhats?\s*app\b|\bwahatsapp\b|\btelegram\b/.test(t)) return false;
+  return (
+    /\bi\s*messages?\b/.test(t) ||
+    /\bimessages?\b/.test(t) ||
+    /\biphone\s+messages?\b/.test(t) ||
+    /\bapple\s+messages?\b/.test(t) ||
+    /\bios\s+messages?\b/.test(t) ||
+    /\bmessages?\s+inbox\b/.test(t) ||
+    /\bsms\s+inbox\b/.test(t) ||
+    /\bgenerate\s+(an?\s+)?iphone\b/.test(t)
+  );
+}
+
+function wantsTelegram(text) {
+  return /\btelegram\b/.test(String(text || "").toLowerCase());
 }
 
 const isImageDataUrl = (s) =>
@@ -230,6 +267,18 @@ async function assistant(req, res) {
 
   let reply = clip(plan?.reply, 600) || "Sorry, I didn't get that. Could you say it another way?";
   let action = cleanAction(plan?.action, batch.length);
+  const lastUserText = history[history.length - 1]?.text || "";
+  // Override wrong AI platform picks when the user already named the app.
+  if (action?.type === "chat") {
+    if (wantsIMessage(lastUserText)) {
+      action = { ...action, platform: "imessage", pageType: action.pageType || "chat_list" };
+      if (/whatsapp|telegram/i.test(reply)) {
+        reply = "Here's an iPhone Messages inbox with those chats.";
+      }
+    } else if (wantsTelegram(lastUserText) && action.platform !== "telegram") {
+      action = { ...action, platform: "telegram" };
+    }
+  }
   // The AI planned something the app can't run (e.g. an edit with no batch): don't claim it was done.
   if (plan?.action && !action) {
     reply = batch.length
