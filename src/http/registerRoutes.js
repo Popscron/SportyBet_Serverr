@@ -51,6 +51,8 @@ function registerApiRoutes(app) {
     res.json({ message: "API running successfully" });
   });
 
+  // MiniGen chat app (replaces the old Vercel kilochat-server): /chat/api/...
+  app.use("/chat", require("./chatRoutes"));
   app.use("/api", otpRoutes);
   app.use("/api", betRoute);
   app.use("/api", multibet);

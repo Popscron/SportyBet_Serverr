@@ -21,9 +21,11 @@ async function startServer() {
   const app = createApp({ serverless: false });
   const PORT = getPort();
 
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
   });
+  // Live chat messages for the MiniGen chat app.
+  require("./services/chat/chat.socket").attachChatSocket(server);
 }
 
 module.exports = { startServer };
